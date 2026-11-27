@@ -11,7 +11,8 @@ The node sends one JSON object per line (newline-terminated), version 1:
   (a BMP280 has no humidity, so "rh" is missing then; no sensor = no "env").
 * Adding a sensor = one new line in the firmware table; the Pi needs no code change,
   only a config entry that uses the new name.
-* The transport is just "lines of text". Today it is USB serial; the same lines can be
+* The transport is just "lines of text". Today it is a serial port (USB /dev/ttyACM0 or the
+  Pi's GPIO UART /dev/serial0, the node sends on both); the same lines can be
   sent over Wi-Fi (MQTT/TCP) later by swapping the transport class, nothing else.
 """
 from __future__ import annotations
@@ -116,14 +117,21 @@ class NodeState:
             return self._snap
 
 
+UART_PORT = "/dev/serial0"     # Pi GPIO14/15 (pins 8/10) -> Pico GP1/GP0 on the carrier board
+
+
 def find_port() -> str | None:
-    """Best guess for the sensor node's serial port (Pico with MicroPython = /dev/ttyACM0)."""
+    """Best guess for the sensor node's serial port.
+
+    A Pico on a USB cable (/dev/ttyACM0) wins; otherwise the Pi's own UART on the GPIO header
+    (/dev/serial0, needs enable_uart=1 - deploy/setup.sh does that).
+    """
     by_id = sorted(glob.glob("/dev/serial/by-id/*"))
     for hint in ("MicroPython", "Raspberry_Pi_Pico", "2e8a", "CP210", "CH340", "usb"):
         for p in by_id:
             if hint.lower() in p.lower():
                 return p
-    for pattern in ("/dev/ttyACM*", "/dev/ttyUSB*"):
+    for pattern in ("/dev/ttyACM*", "/dev/ttyUSB*", UART_PORT):
         found = sorted(glob.glob(pattern))
         if found:
             return found[0]
@@ -151,7 +159,8 @@ class SerialNode:
 
         port = find_port() if self.port_cfg == "auto" else self.port_cfg
         if port is None:
-            raise OSError("no USB serial device found - is the Pico plugged into the Pi?")
+            raise OSError("no serial port found - no Pico on USB and no /dev/serial0 "
+                          "(UART off? run: sudo bash ./deploy/setup.sh, then reboot)")
         ser = serial.Serial()
         ser.port, ser.baudrate, ser.timeout = port, self.baud, 1.0
         # The Pico (MicroPython) only sends while DTR is set ("terminal open"), so keep it on.

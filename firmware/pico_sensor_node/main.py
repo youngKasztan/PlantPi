@@ -1,7 +1,8 @@
 # PlantPi sensor node - Raspberry Pi Pico (RP2040) running MicroPython.
 #
 # Copy this file and bmx280.py onto the Pico (Thonny: File > Save as > Raspberry Pi Pico).
-# It starts by itself at power-up and sends one JSON line every 2 s over the USB cable:
+# It starts by itself at power-up and sends one JSON line every 2 s, on the USB cable AND on
+# UART0 (GP0 TX = pin 1 -> Pi GPIO15 RXD, GP1 RX = pin 2 <- Pi GPIO14 TXD, 115200 8N1) at once:
 #
 #   {"v":1,"type":"data","node":"pico-1","seq":42,"up":84012,
 #    "mv":{"pot1":1834,"tank":1502,"pot2":377},"env":{"t_c":21.4,"hpa":1008.1,"rh":45.2}}
@@ -13,7 +14,7 @@ import json
 import sys
 import time
 
-from machine import ADC, I2C, Pin
+from machine import ADC, I2C, UART, Pin
 
 from bmx280 import Bmx280
 
@@ -30,11 +31,42 @@ SENSORS = [               # (name, GPIO). Physical pins: GP26 = pin 31, GP27 = p
 ]
 
 I2C_SDA, I2C_SCL = 4, 5   # BME280/BMP280: GP4 = pin 6, GP5 = pin 7
+UART_ID, UART_TX, UART_RX, UART_BAUD = 0, 0, 1, 115200   # to the Pi 4 over the ribbon cable
 
 
 def median(values):
     s = sorted(values)
     return s[len(s) // 2]
+
+
+class Tee:
+    """Writes every line to several outputs (USB stdout + UART). One dead output never stops the rest."""
+
+    def __init__(self, outs):
+        self.outs = [o for o in outs if o is not None]
+
+    def write(self, s):
+        for o in self.outs:
+            try:
+                o.write(s)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class LineReader:
+    """Collects short command lines (e.g. "INFO") one character at a time."""
+
+    def __init__(self, node):
+        self.node, self.buf = node, ""
+
+    def feed(self, chars):
+        for ch in chars:
+            if ch in ("\n", "\r"):
+                if self.buf:
+                    self.node.command(self.buf)
+                self.buf = ""
+            elif len(self.buf) < 16:
+                self.buf += ch
 
 
 class Node:
@@ -82,24 +114,31 @@ def make_i2c():
         return None
 
 
+def make_uart():
+    try:
+        return UART(UART_ID, baudrate=UART_BAUD, tx=Pin(UART_TX), rx=Pin(UART_RX))
+    except Exception:  # noqa: BLE001 - USB alone still works
+        return None
+
+
 def run():
     import select
 
     led = Pin("LED", Pin.OUT)
-    node = Node(i2c=make_i2c())
+    uart = make_uart()
+    node = Node(i2c=make_i2c(), out=Tee([sys.stdout, uart]))
     node.send(node.hello())
     poll = select.poll()
     poll.register(sys.stdin, select.POLLIN)
-    buf = ""
+    usb_in, uart_in = LineReader(node), LineReader(node)
     next_t = time.ticks_ms()
     while True:
         while poll.poll(0):                       # commands from the Pi, e.g. "INFO"
-            ch = sys.stdin.read(1)
-            if ch in ("\n", "\r"):
-                node.command(buf)
-                buf = ""
-            elif len(buf) < 16:
-                buf += ch
+            usb_in.feed(sys.stdin.read(1))
+        if uart is not None and uart.any():
+            data = uart.read()
+            if data:
+                uart_in.feed(data.decode("utf-8", "ignore") if isinstance(data, bytes) else data)
         if time.ticks_diff(time.ticks_ms(), next_t) >= 0:
             next_t = time.ticks_add(next_t, PERIOD_MS)
             led.on()

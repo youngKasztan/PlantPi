@@ -57,7 +57,7 @@ class FakeI2C:
 @pytest.fixture()
 def fw(monkeypatch):
     machine = types.ModuleType("machine")
-    machine.ADC, machine.I2C, machine.Pin = FakeADC, object, object
+    machine.ADC, machine.I2C, machine.UART, machine.Pin = FakeADC, object, object, object
     monkeypatch.setitem(sys.modules, "machine", machine)
     monkeypatch.syspath_prepend(str(FW))
     for m in ("main", "bmx280"):
@@ -98,6 +98,28 @@ def test_bmp280_has_no_humidity(fw):
 def test_no_air_sensor_still_sends_probes(fw):
     msgs, node = run_node(fw, FakeI2C(addr=0x50))
     assert msgs[0]["air"] == "none" and msgs[1]["env"] == {} and len(msgs[1]["mv"]) == 3
+
+
+def test_tee_sends_to_usb_and_uart_even_if_one_fails(fw):
+    class Broken:
+        def write(self, s):
+            raise OSError("USB not connected")
+    usb, uart = io.StringIO(), io.StringIO()
+    node = fw.Node(adc_factory=FakeADC, i2c=None, ticks_ms=lambda: 0,
+                   out=fw.Tee([Broken(), usb, None, uart]))
+    node.send(node.data())
+    assert usb.getvalue() == uart.getvalue()
+    assert parse_line(uart.getvalue())["seq"] == 1
+
+
+def test_info_command_from_uart_chunks(fw):
+    out = io.StringIO()
+    node = fw.Node(adc_factory=FakeADC, i2c=None, ticks_ms=lambda: 0, out=out)
+    reader = fw.LineReader(node)
+    reader.feed("IN")
+    assert out.getvalue() == ""
+    reader.feed("FO\r\n")                  # \r\n must not send the hello twice
+    assert [parse_line(x)["type"] for x in out.getvalue().splitlines()] == ["hello"]
 
 
 def test_median_rejects_spikes(fw):

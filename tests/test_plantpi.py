@@ -110,6 +110,20 @@ def test_bad_env_values_are_dropped_not_fatal():
     assert m["env"] == {"rh": 40.0}
 
 
+def test_find_port_prefers_usb_then_gpio_uart(monkeypatch):
+    import plantpi.node as node
+
+    present: set[str] = set()
+    monkeypatch.setattr(node.glob, "glob",
+                        lambda pat: [p for p in present if p == pat or
+                                     (pat.endswith("*") and p.startswith(pat[:-1]))])
+    assert node.find_port() is None
+    present.add("/dev/serial0")
+    assert node.find_port() == "/dev/serial0"
+    present.add("/dev/ttyACM0")
+    assert node.find_port() == "/dev/ttyACM0"
+
+
 def test_node_state_tracks_age_and_restarts():
     now = [100.0]
     st = NodeState(clock=lambda: now[0])
